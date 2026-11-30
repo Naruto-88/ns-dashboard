@@ -33,6 +33,7 @@ import {
 import { checkPluginSafety } from './src/config/pluginSafety';
 import { withGoogleRetry } from './server/utils/googleRetry';
 import { isInternalTestLead } from './server/utils/leadFilter';
+import { fetchExactTrackedKeywordRows, mergeGscQueryRows } from './server/utils/gscTrackedKeywords';
 import { createAuthMiddleware } from './server/middleware/auth';
 import { registerKeywordRoutes } from './server/routes/keywordRoutes';
 import { registerStrategicReviewRoutes } from './server/routes/strategicReviewRoutes';
@@ -1249,9 +1250,31 @@ app.get('/api/clients/:clientId/insights', async (req, res) => {
         { source: 'Image search', clicks: Math.floor(Math.random() * 10) }
       ];
 
+      // Also fetch exact live GSC rows for ALL tracked keywords in Supabase so low-click keywords beyond top 500 never show as NR
+      let trackedCurRows: any[] = [];
+      let trackedPrevRows: any[] = [];
+      try {
+        const { data: trackedKwRows } = await supabase
+          .from('keywords')
+          .select('query')
+          .eq('client_id', clientId);
+        const trackedList = (trackedKwRows || []).map((k: any) => k.query).filter(Boolean);
+        if (trackedList.length > 0) {
+          [trackedCurRows, trackedPrevRows] = await Promise.all([
+            fetchExactTrackedKeywordRows(searchconsole, usedUrl, startDate as string, endDate as string, trackedList),
+            fetchExactTrackedKeywordRows(searchconsole, usedUrl, prevStartDate, prevEndDate, trackedList)
+          ]);
+        }
+      } catch (tkErr: any) {
+        console.warn('[GSC INSIGHTS] Tracked keyword exact fetch warning:', tkErr?.message || tkErr);
+      }
+
+      const mergedQueries = mergeGscQueryRows(queriesRes.data.rows || [], trackedCurRows);
+      const mergedPrevQueries = mergeGscQueryRows(prevQueriesRes.data.rows || [], trackedPrevRows);
+
       res.json({
-        queries: queriesRes.data.rows || [],
-        prevQueries: prevQueriesRes.data.rows || [],
+        queries: mergedQueries,
+        prevQueries: mergedPrevQueries,
         pages: pagesRes.data.rows || [],
         countries: countriesRes.data.rows || [],
         sources

@@ -945,6 +945,87 @@ function isInternalTestLead(lead) {
   return false;
 }
 
+// server/utils/gscTrackedKeywords.ts
+function escapeRe2(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+async function fetchExactTrackedKeywordRows(searchconsole, siteUrl, startDate, endDate, trackedQueries) {
+  const uniqueQueries = Array.from(
+    new Set(
+      (trackedQueries || []).map((q) => String(q || "").trim().toLowerCase()).filter(Boolean)
+    )
+  );
+  if (uniqueQueries.length === 0) return [];
+  const batches = [];
+  let currentBatch = [];
+  let currentLen = 10;
+  for (const q of uniqueQueries) {
+    const escaped = escapeRe2(q);
+    if (currentBatch.length >= 40 || currentLen + escaped.length + 1 > 3e3) {
+      if (currentBatch.length > 0) batches.push(currentBatch);
+      currentBatch = [escaped];
+      currentLen = 10 + escaped.length;
+    } else {
+      currentBatch.push(escaped);
+      currentLen += escaped.length + 1;
+    }
+  }
+  if (currentBatch.length > 0) batches.push(currentBatch);
+  const results = await Promise.all(
+    batches.map(async (batch, idx) => {
+      const pattern = `(?i)^(?:${batch.join("|")})$`;
+      try {
+        const res = await withGoogleRetry(
+          () => searchconsole.searchanalytics.query({
+            siteUrl,
+            requestBody: {
+              startDate,
+              endDate,
+              dimensions: ["query"],
+              rowLimit: 500,
+              dimensionFilterGroups: [
+                {
+                  filters: [
+                    {
+                      dimension: "query",
+                      operator: "includingRegex",
+                      expression: pattern
+                    }
+                  ]
+                }
+              ],
+              dataState: "all"
+            }
+          }),
+          { label: `GSC Tracked Keywords batch ${idx + 1}` }
+        );
+        return res?.data?.rows || [];
+      } catch (err) {
+        console.warn(`[GSC TRACKED KW] Batch ${idx + 1} failed:`, err?.message || err);
+        return [];
+      }
+    })
+  );
+  return results.flat();
+}
+function mergeGscQueryRows(baseRows, trackedRows) {
+  const seen = /* @__PURE__ */ new Set();
+  const merged = [];
+  for (const row of baseRows || []) {
+    const key = String(row?.keys?.[0] || row?.query || "").trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(row);
+  }
+  for (const row of trackedRows || []) {
+    const key = String(row?.keys?.[0] || row?.query || "").trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(row);
+  }
+  return merged;
+}
+
 // server/middleware/auth.ts
 var DEFAULT_ADMIN_EMAILS = [
   "weerasinghemelaka1@gmail.com",
@@ -2602,9 +2683,25 @@ app.get("/api/clients/:clientId/insights", async (req, res) => {
         { source: "Google Search", clicks: queriesRes.data.rows?.reduce((a, b) => a + (b.clicks || 0), 0) || 0 },
         { source: "Image search", clicks: Math.floor(Math.random() * 10) }
       ];
+      let trackedCurRows = [];
+      let trackedPrevRows = [];
+      try {
+        const { data: trackedKwRows } = await supabase2.from("keywords").select("query").eq("client_id", clientId);
+        const trackedList = (trackedKwRows || []).map((k) => k.query).filter(Boolean);
+        if (trackedList.length > 0) {
+          [trackedCurRows, trackedPrevRows] = await Promise.all([
+            fetchExactTrackedKeywordRows(searchconsole, usedUrl, startDate, endDate, trackedList),
+            fetchExactTrackedKeywordRows(searchconsole, usedUrl, prevStartDate, prevEndDate, trackedList)
+          ]);
+        }
+      } catch (tkErr) {
+        console.warn("[GSC INSIGHTS] Tracked keyword exact fetch warning:", tkErr?.message || tkErr);
+      }
+      const mergedQueries = mergeGscQueryRows(queriesRes.data.rows || [], trackedCurRows);
+      const mergedPrevQueries = mergeGscQueryRows(prevQueriesRes.data.rows || [], trackedPrevRows);
       res.json({
-        queries: queriesRes.data.rows || [],
-        prevQueries: prevQueriesRes.data.rows || [],
+        queries: mergedQueries,
+        prevQueries: mergedPrevQueries,
         pages: pagesRes.data.rows || [],
         countries: countriesRes.data.rows || [],
         sources

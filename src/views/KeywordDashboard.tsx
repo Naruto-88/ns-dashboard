@@ -90,7 +90,7 @@ export default function KeywordDashboard() {
     if (!selectedClient) return;
 
     setAhrefsMetrics({});
-    const cacheKey = `gsc_insights_${selectedClient}_${range.startDate}_${range.endDate}`;
+    const cacheKey = `gsc_insights_v2_${selectedClient}_${range.startDate}_${range.endDate}`;
 
     // 1. Check browser Session Storage cache first (if not a manual forced live refresh)
     if (!forceLive) {
