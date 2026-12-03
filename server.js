@@ -6508,7 +6508,7 @@ app.get("/api/leads/stats-by-range", async (req, res) => {
           const hasMatchingLsId = dl.lead_shield_lead_id && lsSeenIds[cId]?.has(String(dl.lead_shield_lead_id));
           const hasMatchingLsTime = !isNaN(dlMs) && (lsSeenTimes[cId] || []).some((t) => Math.abs(t - dlMs) <= 5e3);
           const isEmptyFormPayload = !dl.form_data || Object.keys(dl.form_data).length === 0;
-          if (hasMatchingLsId || hasMatchingLsTime || leadShieldManagedClients.has(cId) && isEmptyFormPayload) {
+          if (hasMatchingLsId || hasMatchingLsTime || isEmptyFormPayload && !dl.lead_shield_lead_id || leadShieldManagedClients.has(cId) && isEmptyFormPayload) {
             continue;
           }
           if (!statsByClient[cId]) {
@@ -6680,6 +6680,16 @@ var handleLeadShieldWebhook = async (req, res) => {
       });
     }
     const uniqueLeadId = (req.body.id || req.body.lead_id || "").toString().trim();
+    const isEmptyPayload = !form_data || typeof form_data === "object" && Object.keys(form_data).length === 0;
+    if (isEmptyPayload && !uniqueLeadId) {
+      console.log(`[LEAD_WEBHOOK_FILTER] Ignoring empty webhook echo (no id, no form_data) for client "${clientObj.name}" (raw: "${rawInput}").`);
+      return res.json({
+        success: true,
+        ignored: true,
+        message: "Empty webhook echo without lead ID or form data ignored to prevent duplicate/ghost leads.",
+        client_id: targetClientId
+      });
+    }
     let isDuplicate = false;
     if (uniqueLeadId) {
       try {
