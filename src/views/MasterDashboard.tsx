@@ -29,7 +29,7 @@ import {
   Phone,
   Clock
 } from 'lucide-react';
-import { getClients, getWeeklyData, getAllWeeklyData, getDashboardCache, Client, WeeklyData, updateLegitLeads, getLiveMetrics, getKeywords, getInsights, getKeywordRankingDetails, syncWeeklyData, getCitations, CitationData, getAiCitations, AiCitationData, syncLeadShieldLeads, getLeadStatsByRange } from '../services/dataService';
+import { getClients, getWeeklyData, getAllWeeklyData, getDashboardCache, Client, WeeklyData, updateLegitLeads, getLiveMetrics, getKeywords, getInsights, getKeywordRankingDetails, syncWeeklyData, getCitations, CitationData, getAiCitations, AiCitationData, syncLeadShieldLeads, getLeadStatsByRange, getClientAiTraffic, ClientAiTraffic } from '../services/dataService';
 import Tooltip from '../components/Tooltip';
 import LeadNotificationCenter from '../components/LeadNotificationCenter';
 import { startOfWeek, subWeeks, subMonths, format, startOfMonth, endOfMonth, endOfWeek, parseISO, isSameWeek, subDays, addDays } from 'date-fns';
@@ -102,6 +102,36 @@ export default function MasterDashboard() {
   });
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedOwner, setSelectedOwner] = useState<string>('all');
+  const [activeRangeDates, setActiveRangeDates] = useState<{ startDate: string; endDate: string; prevStartDate: string; prevEndDate: string } | null>(null);
+  const [aiTrafficByKey, setAiTrafficByKey] = useState<Record<string, { loading?: boolean; data?: ClientAiTraffic; error?: boolean }>>({});
+  const aiTrafficInFlightRef = React.useRef<Set<string>>(new Set());
+
+  const loadClientAiTraffic = React.useCallback((clientId: string) => {
+    if (!activeRangeDates) return;
+    const key = `${clientId}_${activeRangeDates.startDate}_${activeRangeDates.endDate}`;
+    if (aiTrafficInFlightRef.current.has(key)) return;
+    setAiTrafficByKey(prev => {
+      if (prev[key]?.data || prev[key]?.loading) return prev;
+      aiTrafficInFlightRef.current.add(key);
+      getClientAiTraffic(
+        clientId,
+        activeRangeDates.startDate,
+        activeRangeDates.endDate,
+        activeRangeDates.prevStartDate,
+        activeRangeDates.prevEndDate
+      ).then(res => {
+        aiTrafficInFlightRef.current.delete(key);
+        setAiTrafficByKey(curr => ({
+          ...curr,
+          [key]: res.success ? { loading: false, data: res } : { loading: false, error: true }
+        }));
+      }).catch(() => {
+        aiTrafficInFlightRef.current.delete(key);
+        setAiTrafficByKey(curr => ({ ...curr, [key]: { loading: false, error: true } }));
+      });
+      return { ...prev, [key]: { loading: true } };
+    });
+  }, [activeRangeDates]);
   const [editingLeads, setEditingLeads] = useState<{ clientId: string, value: string } | null>(null);
   const [selectedIntelligence, setSelectedIntelligence] = useState<{ 
     client: Client; 
@@ -273,6 +303,12 @@ export default function MasterDashboard() {
       const currentEndStr = format(currentEnd, 'yyyy-MM-dd');
       const prevStartStr = format(prevStart, 'yyyy-MM-dd');
       const prevEndStr = format(prevEnd, 'yyyy-MM-dd');
+      setActiveRangeDates({
+        startDate: currentStartStr,
+        endDate: currentEndStr,
+        prevStartDate: prevStartStr,
+        prevEndDate: prevEndStr
+      });
 
       // 2. Real-Time Leads Dates (Friday to Thursday / Up-to-Date right now, no Google API lag)
       let leadCurrentStart: Date, leadCurrentEnd: Date, leadPrevStart: Date, leadPrevEnd: Date;
@@ -1457,8 +1493,11 @@ export default function MasterDashboard() {
                       </div>
                     </Tooltip>
                   </td>
-                  <td className="px-4 py-2 text-center relative hover:z-[50]">
-                    <Tooltip position={rowIndex < 2 ? 'bottom' : 'top'} widthClass="w-[310px]" content={
+                  <td
+                    className="px-4 py-2 text-center relative hover:z-[50]"
+                    onMouseEnter={() => loadClientAiTraffic(row.client.id)}
+                  >
+                    <Tooltip position={rowIndex < 2 ? 'bottom' : 'top'} widthClass="w-[320px]" content={
                       <div className="space-y-2 p-1 text-left">
                         <div className={`font-semibold border-b pb-1.5 text-xs flex justify-between items-center ${
                           theme === 'white' ? 'border-zinc-200 text-zinc-600' : 'border-zinc-700/50 text-zinc-300'
@@ -1585,6 +1624,72 @@ export default function MasterDashboard() {
                             )}
                           </div>
                         )}
+                        {/* GA4 AI Referral Traffic (ChatGPT, Gemini, Perplexity, Claude, Copilot) */}
+                        {(() => {
+                          const aiKey = activeRangeDates ? `${row.client.id}_${activeRangeDates.startDate}_${activeRangeDates.endDate}` : '';
+                          const aiEntry = aiKey ? aiTrafficByKey[aiKey] : undefined;
+                          const aiData = aiEntry?.data;
+                          return (
+                            <div className={`border-t pt-1.5 space-y-1 text-xs ${
+                              theme === 'white' ? 'border-zinc-200' : 'border-zinc-800'
+                            }`}>
+                              <div className="flex justify-between items-center">
+                                <span className="font-semibold text-violet-500 flex items-center gap-1">
+                                  ✨ AI Referral (GA4):
+                                </span>
+                                {aiEntry?.loading || !aiEntry ? (
+                                  <span className="text-[11px] text-zinc-500 italic">Loading...</span>
+                                ) : aiEntry?.error ? (
+                                  <span className="text-[11px] text-zinc-500 italic">Unavailable</span>
+                                ) : (
+                                  <div className="flex items-center gap-1.5 font-mono">
+                                    <span className={`font-bold ${theme === 'white' ? 'text-violet-700' : 'text-violet-300'}`}>
+                                      {(aiData?.current.sessions ?? 0).toLocaleString()}
+                                    </span>
+                                    <span className="text-[11px] text-zinc-500 font-normal">
+                                      / {(aiData?.previous.sessions ?? 0).toLocaleString()}
+                                    </span>
+                                    {(aiData?.current.sessions ?? 0) > 0 || (aiData?.previous.sessions ?? 0) > 0 ? (
+                                      <span className={`text-[10px] font-bold px-1 py-0.5 rounded ${
+                                        (aiData?.changePct ?? 0) > 0
+                                          ? 'bg-emerald-500/10 text-emerald-500'
+                                          : (aiData?.changePct ?? 0) < 0
+                                            ? 'bg-red-500/10 text-red-500'
+                                            : 'bg-zinc-500/10 text-zinc-500'
+                                      }`}>
+                                        {(aiData?.changePct ?? 0) > 0 ? `▲ +${(aiData?.changePct ?? 0).toFixed(0)}%` : (aiData?.changePct ?? 0) < 0 ? `▼ ${(aiData?.changePct ?? 0).toFixed(0)}%` : '• 0%'}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                )}
+                              </div>
+                              {aiData && aiData.current.sessions > 0 && (
+                                <div className="pl-2 space-y-0.5">
+                                  <div className="flex justify-between items-center text-[10px] text-zinc-500">
+                                    <span>AI Users:</span>
+                                    <span className="font-mono font-semibold">
+                                      {aiData.current.users.toLocaleString()} / {aiData.previous.users.toLocaleString()}
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap gap-1 pt-0.5">
+                                    {aiData.current.platforms.map(p => (
+                                      <span
+                                        key={p.name}
+                                        className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
+                                          theme === 'white'
+                                            ? 'bg-violet-50 text-violet-700 border border-violet-200'
+                                            : 'bg-violet-500/15 text-violet-300 border border-violet-500/30'
+                                        }`}
+                                      >
+                                        {p.name}: {p.sessions}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                         <div className={`border-t pt-1 text-[11px] text-zinc-500 text-center italic ${
                           theme === 'white' ? 'border-zinc-200' : 'border-zinc-800'
                         }`}>

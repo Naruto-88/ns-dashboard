@@ -925,6 +925,140 @@ app.post('/api/clients/:clientId/sync-weekly-data', async (req, res) => {
 });
 
 
+// In-memory 5-min cache for GA4 AI Referral Traffic tooltip queries
+const aiTrafficCache = new Map<string, { expiresAt: number; payload: any }>();
+const AI_TRAFFIC_CACHE_TTL_MS = 5 * 60 * 1000;
+const AI_SOURCE_REGEX = '(chatgpt|openai|perplexity|gemini\\.google|bard|claude\\.ai|anthropic|copilot\\.microsoft|you\\.com|meta\\.ai|deepseek)';
+
+function normalizeAiPlatform(rawSource: string): string {
+  const s = (rawSource || '').toLowerCase().trim();
+  if (s.includes('chatgpt') || s.includes('openai')) return 'ChatGPT';
+  if (s.includes('gemini') || s.includes('bard')) return 'Gemini';
+  if (s.includes('perplexity')) return 'Perplexity';
+  if (s.includes('claude') || s.includes('anthropic')) return 'Claude';
+  if (s.includes('copilot')) return 'Copilot';
+  if (s.includes('meta.ai')) return 'Meta AI';
+  if (s.includes('deepseek')) return 'DeepSeek';
+  if (s.includes('you.com')) return 'You.com';
+  return rawSource || 'Other AI';
+}
+
+app.get('/api/clients/:clientId/ai-traffic', async (req, res) => {
+  const { clientId } = req.params;
+  const { startDate, endDate, prevStartDate, prevEndDate } = req.query as Record<string, string>;
+
+  if (!startDate || !endDate) {
+    return res.status(400).json({ success: false, error: 'startDate and endDate are required' });
+  }
+
+  const cacheKey = `${clientId}:${startDate}:${endDate}:${prevStartDate || ''}:${prevEndDate || ''}`;
+  const cached = aiTrafficCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return res.json(cached.payload);
+  }
+
+  try {
+    const auth = await getAuthenticatedClient(req, clientId);
+    const { data: client, error: clientError } = await supabase
+      .from('clients')
+      .select('id, name, ga4_property_id')
+      .eq('id', clientId)
+      .single();
+
+    if (clientError || !client) {
+      return res.status(404).json({ success: false, error: 'Client not found' });
+    }
+
+    if (!auth || !client.ga4_property_id) {
+      const emptyPayload = {
+        success: true,
+        current: { sessions: 0, users: 0, platforms: [] },
+        previous: { sessions: 0, users: 0 },
+        changePct: 0
+      };
+      return res.json(emptyPayload);
+    }
+
+    const analytics = google.analyticsdata({ version: 'v1beta', auth });
+    const dateRanges: Array<{ startDate: string; endDate: string; name?: string }> = [
+      { startDate, endDate, name: 'current' }
+    ];
+    if (prevStartDate && prevEndDate) {
+      dateRanges.push({ startDate: prevStartDate, endDate: prevEndDate, name: 'previous' });
+    }
+
+    const report = await withGoogleRetry(
+      () => analytics.properties.runReport({
+        property: `properties/${client.ga4_property_id}`,
+        requestBody: {
+          dateRanges,
+          dimensions: [{ name: 'sessionSource' }],
+          metrics: [{ name: 'sessions' }, { name: 'totalUsers' }],
+          dimensionFilter: {
+            filter: {
+              fieldName: 'sessionSource',
+              stringFilter: {
+                matchType: 'PARTIAL_REGEXP',
+                value: AI_SOURCE_REGEX,
+                caseSensitive: false
+              }
+            }
+          }
+        }
+      }),
+      { label: `GA4 AI Traffic (${client.name})` }
+    );
+
+    const hasTwoRanges = dateRanges.length > 1;
+    let curSessions = 0;
+    let curUsers = 0;
+    let prevSessions = 0;
+    let prevUsers = 0;
+    const platformMap = new Map<string, { sessions: number; users: number }>();
+
+    for (const row of report.data.rows || []) {
+      const rawSrc = row.dimensionValues?.[0]?.value || '';
+      const rangeName = hasTwoRanges ? (row.dimensionValues?.[1]?.value || 'current') : 'current';
+      const sessions = parseInt(row.metricValues?.[0]?.value || '0', 10) || 0;
+      const users = parseInt(row.metricValues?.[1]?.value || '0', 10) || 0;
+
+      if (rangeName === 'previous') {
+        prevSessions += sessions;
+        prevUsers += users;
+      } else {
+        curSessions += sessions;
+        curUsers += users;
+        const platform = normalizeAiPlatform(rawSrc);
+        const existing = platformMap.get(platform) || { sessions: 0, users: 0 };
+        existing.sessions += sessions;
+        existing.users += users;
+        platformMap.set(platform, existing);
+      }
+    }
+
+    const platforms = Array.from(platformMap.entries())
+      .map(([name, stats]) => ({ name, sessions: stats.sessions, users: stats.users }))
+      .sort((a, b) => b.sessions - a.sessions);
+
+    const changePct = prevSessions > 0
+      ? ((curSessions - prevSessions) / prevSessions) * 100
+      : (curSessions > 0 ? 100 : 0);
+
+    const payload = {
+      success: true,
+      current: { sessions: curSessions, users: curUsers, platforms },
+      previous: { sessions: prevSessions, users: prevUsers },
+      changePct
+    };
+
+    aiTrafficCache.set(cacheKey, { expiresAt: Date.now() + AI_TRAFFIC_CACHE_TTL_MS, payload });
+    return res.json(payload);
+  } catch (err: any) {
+    console.error(`[GA4 AI TRAFFIC] Error for ${clientId}:`, err?.message || err);
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to fetch GA4 AI traffic' });
+  }
+});
+
 app.get('/api/clients/:clientId/live-metrics', async (req, res) => {
   const { clientId } = req.params;
   const { startDate, endDate } = req.query;

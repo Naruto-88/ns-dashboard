@@ -1133,3 +1133,53 @@ export const getLeadStatsByRange = async (startDate?: string, endDate?: string, 
   }
 };
 
+export interface ClientAiTraffic {
+  success: boolean;
+  current: {
+    sessions: number;
+    users: number;
+    platforms: Array<{ name: string; sessions: number; users: number }>;
+  };
+  previous: {
+    sessions: number;
+    users: number;
+  };
+  changePct: number;
+  error?: string;
+}
+
+export const getClientAiTraffic = async (
+  clientId: string,
+  startDate: string,
+  endDate: string,
+  prevStartDate?: string,
+  prevEndDate?: string
+): Promise<ClientAiTraffic> => {
+  try {
+    const params = new URLSearchParams({ startDate, endDate });
+    if (prevStartDate) params.append('prevStartDate', prevStartDate);
+    if (prevEndDate) params.append('prevEndDate', prevEndDate);
+
+    const res = await fetch(`/api/clients/${encodeURIComponent(clientId)}/ai-traffic?${params.toString()}`);
+    const data = await res.json();
+    if (!res.ok) {
+      return {
+        success: false,
+        current: { sessions: 0, users: 0, platforms: [] },
+        previous: { sessions: 0, users: 0 },
+        changePct: 0,
+        error: data.error || 'Failed to fetch AI traffic'
+      };
+    }
+    return data;
+  } catch (err: any) {
+    return {
+      success: false,
+      current: { sessions: 0, users: 0, platforms: [] },
+      previous: { sessions: 0, users: 0 },
+      changePct: 0,
+      error: err.message
+    };
+  }
+};
+
