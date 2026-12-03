@@ -361,33 +361,35 @@ export default function MasterDashboard() {
         };
 
         const isLeadAutoSync = !!client.lead_api_url && client.lead_api_url.trim() !== '';
+        const hasLiveCurrentRange = isLeadAutoSync && currentRangeLeads?.success === true;
+        const hasLivePrevRange = isLeadAutoSync && prevRangeLeads?.success === true;
         const leadShieldCurrent = isLeadAutoSync ? currentRangeLeads.clients?.[client.id] : null;
         const leadShieldPrev = isLeadAutoSync ? prevRangeLeads.clients?.[client.id] : null;
 
         const currentWeekLeadsTotal = sumWeeklyMetric(weeklyData, leadCurrentStart, leadCurrentEnd, 'leads_total');
-        const resolvedCurrentLeadsTotal = (leadShieldCurrent && leadShieldCurrent.total > 0)
-          ? leadShieldCurrent.total
+        const resolvedCurrentLeadsTotal = hasLiveCurrentRange
+          ? (leadShieldCurrent?.total ?? 0)
           : (currentWeekLeadsTotal > 0 
               ? currentWeekLeadsTotal 
               : (latestData?.leads_total ?? currentWeekData?.leads_total ?? 0));
 
         const currentWeekLeadsLegit = sumWeeklyMetric(weeklyData, leadCurrentStart, leadCurrentEnd, 'leads_legit');
-        const resolvedCurrentLeadsLegit = (leadShieldCurrent && leadShieldCurrent.total > 0)
-          ? leadShieldCurrent.genuine
+        const resolvedCurrentLeadsLegit = hasLiveCurrentRange
+          ? (leadShieldCurrent?.genuine ?? 0)
           : (currentWeekLeadsLegit > 0 
               ? currentWeekLeadsLegit 
               : (latestData?.leads_legit ?? currentWeekData?.leads_legit ?? 0));
 
         const prevWeekLeadsTotal = sumWeeklyMetric(weeklyData, leadPrevStart, leadPrevEnd, 'leads_total');
-        const resolvedPrevLeadsTotal = (leadShieldPrev && leadShieldPrev.total > 0)
-          ? leadShieldPrev.total
+        const resolvedPrevLeadsTotal = hasLivePrevRange
+          ? (leadShieldPrev?.total ?? 0)
           : (prevWeekLeadsTotal > 0 
               ? prevWeekLeadsTotal 
               : (sortedWeekly[1]?.leads_total ?? previousWeekData?.leads_total ?? 0));
 
         const prevWeekLeadsLegit = sumWeeklyMetric(weeklyData, leadPrevStart, leadPrevEnd, 'leads_legit');
-        const resolvedPrevLeadsLegit = (leadShieldPrev && leadShieldPrev.total > 0)
-          ? leadShieldPrev.genuine
+        const resolvedPrevLeadsLegit = hasLivePrevRange
+          ? (leadShieldPrev?.genuine ?? 0)
           : (prevWeekLeadsLegit > 0 
               ? prevWeekLeadsLegit 
               : (sortedWeekly[1]?.leads_legit ?? previousWeekData?.leads_legit ?? 0));
