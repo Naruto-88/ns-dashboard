@@ -1183,3 +1183,58 @@ export const getClientAiTraffic = async (
   }
 };
 
+export interface GrokBacklinkDetail {
+  url?: string;
+  dr?: number | string;
+  type?: string;
+  anchor?: string;
+  target_url?: string;
+}
+
+export interface GrokWeeklyUpdate {
+  id: string;
+  client_id: string;
+  client_code: string;
+  client_name: string;
+  short_code: string;
+  project_owner_name: string;
+  project_owner_code: string;
+  week_start_date: string;
+  summary: string;
+  completed_tasks: string[];
+  in_progress: string[];
+  blockers: string[];
+  next_actions: string[];
+  backlinks_built: number;
+  backlinks_details: GrokBacklinkDetail[];
+  blogs_published: number;
+  pages_optimized: number;
+  tech_fixes: number;
+  source: string;
+  received_at: string;
+  updated_at: string;
+}
+
+export const getGrokWeeklyUpdates = async (weekStart?: string, clientId?: string): Promise<{
+  success: boolean;
+  tableMissing?: boolean;
+  availableWeeks: string[];
+  updates: GrokWeeklyUpdate[];
+  error?: string;
+}> => {
+  try {
+    const params = new URLSearchParams();
+    if (weekStart && weekStart !== 'all') params.append('weekStart', weekStart);
+    if (clientId && clientId !== 'all') params.append('clientId', clientId);
+    const qs = params.toString();
+    const res = await fetch(`/api/grok/weekly-updates${qs ? `?${qs}` : ''}`, { cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok) {
+      return { success: false, availableWeeks: [], updates: [], error: data.error || 'Failed to load updates' };
+    }
+    return data;
+  } catch (err: any) {
+    return { success: false, availableWeeks: [], updates: [], error: err.message };
+  }
+};
+

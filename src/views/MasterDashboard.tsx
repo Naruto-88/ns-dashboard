@@ -27,11 +27,13 @@ import {
   User,
   Mail,
   Phone,
-  Clock
+  Clock,
+  Bot
 } from 'lucide-react';
 import { getClients, getWeeklyData, getAllWeeklyData, getDashboardCache, Client, WeeklyData, updateLegitLeads, getLiveMetrics, getKeywords, getInsights, getKeywordRankingDetails, syncWeeklyData, getCitations, CitationData, getAiCitations, AiCitationData, syncLeadShieldLeads, getLeadStatsByRange, getClientAiTraffic, ClientAiTraffic } from '../services/dataService';
 import Tooltip from '../components/Tooltip';
 import LeadNotificationCenter from '../components/LeadNotificationCenter';
+import GrokWeeklyUpdatesDrawer from '../components/GrokWeeklyUpdatesDrawer';
 import { startOfWeek, subWeeks, subMonths, format, startOfMonth, endOfMonth, endOfWeek, parseISO, isSameWeek, subDays, addDays } from 'date-fns';
 import { useTheme } from '../contexts/ThemeContext';
 import { authFetch } from '../utils/authFetch';
@@ -102,6 +104,7 @@ export default function MasterDashboard() {
   });
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedOwner, setSelectedOwner] = useState<string>('all');
+  const [showBotUpdatesDrawer, setShowBotUpdatesDrawer] = useState(false);
   const [activeRangeDates, setActiveRangeDates] = useState<{ startDate: string; endDate: string; prevStartDate: string; prevEndDate: string } | null>(null);
   const [aiTrafficByKey, setAiTrafficByKey] = useState<Record<string, { loading?: boolean; data?: ClientAiTraffic; error?: boolean }>>({});
   const aiTrafficInFlightRef = React.useRef<Set<string>>(new Set());
@@ -405,30 +408,22 @@ export default function MasterDashboard() {
         const currentWeekLeadsTotal = sumWeeklyMetric(weeklyData, leadCurrentStart, leadCurrentEnd, 'leads_total');
         const resolvedCurrentLeadsTotal = hasLiveCurrentRange
           ? (leadShieldCurrent?.total ?? 0)
-          : (currentWeekLeadsTotal > 0 
-              ? currentWeekLeadsTotal 
-              : (latestData?.leads_total ?? currentWeekData?.leads_total ?? 0));
+          : currentWeekLeadsTotal;
 
         const currentWeekLeadsLegit = sumWeeklyMetric(weeklyData, leadCurrentStart, leadCurrentEnd, 'leads_legit');
         const resolvedCurrentLeadsLegit = hasLiveCurrentRange
           ? (leadShieldCurrent?.genuine ?? 0)
-          : (currentWeekLeadsLegit > 0 
-              ? currentWeekLeadsLegit 
-              : (latestData?.leads_legit ?? currentWeekData?.leads_legit ?? 0));
+          : currentWeekLeadsLegit;
 
         const prevWeekLeadsTotal = sumWeeklyMetric(weeklyData, leadPrevStart, leadPrevEnd, 'leads_total');
         const resolvedPrevLeadsTotal = hasLivePrevRange
           ? (leadShieldPrev?.total ?? 0)
-          : (prevWeekLeadsTotal > 0 
-              ? prevWeekLeadsTotal 
-              : (sortedWeekly[1]?.leads_total ?? previousWeekData?.leads_total ?? 0));
+          : prevWeekLeadsTotal;
 
         const prevWeekLeadsLegit = sumWeeklyMetric(weeklyData, leadPrevStart, leadPrevEnd, 'leads_legit');
         const resolvedPrevLeadsLegit = hasLivePrevRange
           ? (leadShieldPrev?.genuine ?? 0)
-          : (prevWeekLeadsLegit > 0 
-              ? prevWeekLeadsLegit 
-              : (sortedWeekly[1]?.leads_legit ?? previousWeekData?.leads_legit ?? 0));
+          : prevWeekLeadsLegit;
         
         const resolvedCurrentPhoneCalls = sumWeeklyMetric(weeklyData, currentStart, currentEnd, 'phone_calls') || currentWeekData?.phone_calls || 0;
         const resolvedPreviousPhoneCalls = sumWeeklyMetric(weeklyData, prevStart, prevEnd, 'phone_calls') || previousWeekData?.phone_calls || 0;
@@ -552,10 +547,18 @@ export default function MasterDashboard() {
           change: calculateChange(resolvedCurrentPhoneCalls, resolvedPreviousPhoneCalls)
         };
 
-        // Resolve latest saved Ahrefs metrics from live weeklyData
+        // Resolve Ahrefs DR/Backlinks for selected current vs previous period
         const sortedWithAhrefs = sortedWeekly.filter(d => ((d.ahrefs_dr || 0) > 0) || ((d.ahrefs_backlinks || 0) > 0) || ((d.ahrefs_ref_domains || 0) > 0));
-        const resolvedAhrefsCurrent = sortedWithAhrefs[0] || currentWeekData || latestData;
-        const historicalPrev = sortedWithAhrefs.length > 1 ? sortedWithAhrefs[1] : null;
+        const useEndDateCap = viewMode === 'lastMonth' || viewMode === 'custom';
+        const resolvedAhrefsCurrent = (useEndDateCap
+          ? sortedWithAhrefs.find(d => d.week_start_date <= currentEndStr)
+          : sortedWithAhrefs[0]) || sortedWithAhrefs[0] || currentWeekData || latestData;
+
+        const currentAhrefsDate = resolvedAhrefsCurrent?.week_start_date || '';
+        const historicalPrev =
+          sortedWithAhrefs.find(d => d.week_start_date <= prevEndStr && d.week_start_date !== currentAhrefsDate) ||
+          sortedWithAhrefs.find(d => d.week_start_date < currentAhrefsDate) ||
+          null;
 
         const isSameAsCurrent = !historicalPrev || historicalPrev?.id === resolvedAhrefsCurrent?.id || (historicalPrev?.week_start_date === resolvedAhrefsCurrent?.week_start_date);
         const ahrefs = {
@@ -670,11 +673,10 @@ export default function MasterDashboard() {
   const handleLeadsUpdate = async (row: DashboardRow) => {
     if (!editingLeads) return;
     try {
-      const rawDateStr = row.currentData?.week_start_date || row.latestData?.week_start_date || dateRange.start || new Date().toISOString().split('T')[0];
-      const parsedDate = parseISO(rawDateStr);
-      const saveDate = isNaN(parsedDate.getTime()) 
-        ? format(startOfWeek(new Date(), { weekStartsOn: 1 }), 'yyyy-MM-dd')
-        : format(startOfWeek(parsedDate, { weekStartsOn: 1 }), 'yyyy-MM-dd');
+      const targetAnchorDate = viewMode === 'rolling'
+        ? new Date()
+        : (viewingPeriod?.end || new Date());
+      const saveDate = format(startOfWeek(targetAnchorDate, { weekStartsOn: 1 }), 'yyyy-MM-dd');
 
       const newVal = parseInt(editingLeads.value, 10) || 0;
       await updateLegitLeads(row.client.id, saveDate, newVal);
@@ -1022,7 +1024,26 @@ export default function MasterDashboard() {
             {isSyncingSheets ? 'Syncing...' : 'Sync to Sheets'}
           </button>
 
+          <button
+            onClick={() => setShowBotUpdatesDrawer(true)}
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-all shrink-0 ${
+              theme === 'white'
+                ? 'bg-violet-50 border-violet-200 text-violet-700 hover:bg-violet-100'
+                : 'bg-violet-500/15 border-violet-500/30 text-violet-300 hover:bg-violet-500/25'
+            }`}
+            title="View Grok Bot Weekly Client Updates & Backlinks Built"
+          >
+            <Bot size={14} />
+            <span>Bot Updates</span>
+          </button>
+
           <LeadNotificationCenter />
+          <GrokWeeklyUpdatesDrawer
+            isOpen={showBotUpdatesDrawer}
+            onClose={() => setShowBotUpdatesDrawer(false)}
+            theme={theme}
+            initialOwnerFilter={selectedOwner}
+          />
         </div>
       </div>
 
@@ -1334,14 +1355,21 @@ export default function MasterDashboard() {
                       }>
                         <div
                           className="space-y-1 cursor-pointer select-none group/lead"
-                          onClick={() => setSelectedLeadsModal({
-                            client: row.client,
-                            legit: row.leads.legit,
-                            total: row.leads.current,
-                            prevLegit: row.leads.prevLegit,
-                            currentRangeStr: (row.leads as any).rangeStr || row.currentRangeStr,
-                            leads: (row.leads as any).details || []
-                          })}
+                          onClick={() => {
+                            const isManualLeads = !row.client.lead_api_url || row.client.lead_api_url.trim() === '';
+                            if (isManualLeads) {
+                              setEditingLeads({ clientId: row.client.id, value: row.leads.legit.toString() });
+                              return;
+                            }
+                            setSelectedLeadsModal({
+                              client: row.client,
+                              legit: row.leads.legit,
+                              total: row.leads.current,
+                              prevLegit: row.leads.prevLegit,
+                              currentRangeStr: (row.leads as any).rangeStr || row.currentRangeStr,
+                              leads: (row.leads as any).details || []
+                            });
+                          }}
                           onDoubleClick={(e) => {
                             e.stopPropagation();
                             setEditingLeads({ clientId: row.client.id, value: row.leads.legit.toString() });

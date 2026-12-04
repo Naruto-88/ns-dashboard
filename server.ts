@@ -38,6 +38,7 @@ import { createAuthMiddleware } from './server/middleware/auth';
 import { registerKeywordRoutes } from './server/routes/keywordRoutes';
 import { registerStrategicReviewRoutes } from './server/routes/strategicReviewRoutes';
 import { registerAdsRoutes } from './server/routes/adsRoutes';
+import { registerGrokWeeklyUpdatesRoutes } from './server/routes/grokWeeklyUpdatesRoutes';
 
 // Slack Alert Cooldown Cache: prevents spamming Slack on repeated scans within 24 hours
 const slackAlertCooldown = new Map<string, number>();
@@ -5531,6 +5532,7 @@ app.get('/api/clients/:clientId/sync-ahrefs-data', async (req, res) => {
 
 // Ads & Growth Routes (Modularized in server/routes/adsRoutes.ts)
 registerAdsRoutes(app, { supabase, getAuthenticatedClient });
+registerGrokWeeklyUpdatesRoutes(app, { supabase });
 
 // Helper to fetch live site metadata (title and description)
 async function getLiveSiteMetadata(url: string): Promise<{ title: string; description: string }> {
